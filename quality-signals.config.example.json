@@ -1,0 +1,31 @@
+{
+  "git": {
+    "defaultRef": "origin/main",
+    "reworkWindowDays": 14,
+    "areaSegmentDepth": 3
+  },
+  "pathExclusions": {
+    "exact": ["pnpm-lock.yaml", "package-lock.json", "package-lock.yaml", "yarn.lock"],
+    "suffixes": [".gen.ts", ".svg", ".min.js", ".map"],
+    "prefixes": [],
+    "underPrefixes": [{ "prefix": "src/", "suffixes": [".json"] }]
+  },
+  "github": {
+    "defaultBranch": "main",
+    "workflowFile": "ci.yml",
+    "deployJobName": "Deploy to Production",
+    "verifyDeployJob": true,
+    "deployJobVerifyRunLimit": 40,
+    "ticketIdPattern": "[A-Z][A-Z0-9]+-\\d+",
+    "largePrLocThreshold": 500,
+    "xlPrLocThreshold": 1000,
+    "fastApprovalSeconds": 300
+  },
+  "sentry": {
+    "org": null,
+    "project": null,
+    "environment": "production",
+    "maxPages": 3,
+    "issueSearchQuery": "level:error !automated:true !online:false"
+  }
+}

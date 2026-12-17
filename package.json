@@ -1,0 +1,17 @@
+{
+  "name": "tosibosi",
+  "version": "0.1.0",
+  "description": "Portable engineering quality-signals toolkit (git rework, GitHub PR signals, optional Sentry)",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "vitest": "^3.2.4"
+  }
+}
