@@ -3,7 +3,7 @@ import path from 'node:path'
 
 export const DEFAULT_CONFIG = {
   git: {
-    defaultRef: 'origin/main',
+    defaultRef: null,
     reworkWindowDays: 14,
     areaSegmentDepth: 3,
   },
@@ -14,9 +14,9 @@ export const DEFAULT_CONFIG = {
     underPrefixes: [{ prefix: 'src/', suffixes: ['.json'] }],
   },
   github: {
-    defaultBranch: 'main',
-    workflowFile: 'ci.yml',
-    deployJobName: 'Deploy to Production',
+    defaultBranch: null,
+    workflowFile: null,
+    deployJobName: null,
     verifyDeployJob: true,
     deployJobVerifyRunLimit: 40,
     ticketIdPattern: '[A-Z][A-Z0-9]+-\\d+',
@@ -50,8 +50,11 @@ const mergeDeep = (base, extra) => {
 const readJsonConfig = (configPath) => {
   try {
     return JSON.parse(readFileSync(configPath, 'utf8'))
-  } catch {
-    return null
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      return null
+    }
+    throw new Error(`Cannot read ${configPath}: ${error.message}`)
   }
 }
 

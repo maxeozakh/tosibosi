@@ -75,6 +75,12 @@ describe('summarizePullRequests', () => {
     expect(summary.medianCodeLoc).toBe(650)
   })
 
+  it('does not discard the unseen part of a truncated file list', () => {
+    const pr = buildPr({ additions: 1200, deletions: 100 })
+    const partial = new Map([[1, [{ path: 'yarn.lock', additions: 100, deletions: 20 }]]])
+    expect(summarizePullRequests([pr], partial).medianCodeLoc).toBe(1180)
+  })
+
   it('collects reverts and fix candidates', () => {
     const revertPr = buildPr({ number: 20, title: 'Revert "feat(auth): cleanup"', mergeCommit: { oid: 'sha20' } })
     const fixPr = buildPr({
@@ -111,6 +117,10 @@ describe('isFixCandidateTitle', () => {
 })
 
 describe('percentile', () => {
+  it('uses nearest rank for an exact percentile boundary', () => {
+    expect(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0.9)).toBe(9)
+  })
+
   it('returns null for an empty list', () => {
     expect(percentile([], 0.5)).toBeNull()
   })

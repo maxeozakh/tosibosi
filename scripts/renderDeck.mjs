@@ -13,6 +13,14 @@ export const buildSlides = (report) => {
   const { window, deploys, hardFloorCfr, prSummary, rework, sentry } = report
   const daysLabel = window.sinceDateStr === window.untilDateStr ? window.sinceDateStr : `${window.sinceDateStr} – ${window.untilDateStr}`
   const fastMin = Math.round((report.configSnapshot?.github?.fastApprovalSeconds ?? 300) / 60)
+  const hasSentry = sentry.status === 'connected'
+  const hasDeploys = deploys.count != null && deploys.verified !== false
+  const reworkDays = rework.windowDays ?? 14
+  const sourceNote = [
+    rework.error && 'Git history unavailable',
+    !hasDeploys && `Deployments and CFR unavailable: ${deploys.method}`,
+    !hasSentry && `Sentry: ${sentry.status.replaceAll('_', ' ')}`,
+  ].filter(Boolean).join(' · ')
 
   const slides = []
 
@@ -26,80 +34,82 @@ export const buildSlides = (report) => {
   slides.push(
     slide(
       'sources',
-      `<h2>Data sources</h2><div class="pipeline"><svg viewBox="0 0 920 220" role="img" aria-label="Data flow diagram"><path d="M40 110 H200"/><path d="M280 110 H440"/><path d="M520 110 H680"/><path d="M760 110 H880"/><circle cx="40" cy="110" r="28" class="accent"/><circle cx="280" cy="110" r="28"/><circle cx="520" cy="110" r="28"/><circle cx="760" cy="110" r="28"/><text x="40" y="118" class="number">git</text><text x="280" y="118" class="number">gh</text><text x="520" y="118" class="number">Δ</text><text x="760" y="118" class="number">⚡</text><text x="120" y="70" class="caption">first-parent log</text><text x="360" y="70" class="caption">merged PRs + Actions</text><text x="600" y="70" class="caption">14d line rework</text><text x="820" y="70" class="caption">optional Sentry</text></svg><p class="summary"><b>Team aggregate only</b> — no per-author metrics. CFR is rule-based (reverts + Sentry release regressions / verified deploys).</p></div>`,
+      `<h2>Data sources</h2><div class="pipeline"><svg viewBox="0 0 920 200" role="img" aria-label="Repository data processed by local scripts"><path d="M220 100 H370 M550 100 H700"/><text x="110" y="108" class="number">Git + GitHub${hasSentry ? ' + Sentry' : ''}</text><text x="460" y="108" class="number">Local scripts</text><text x="810" y="108" class="number">Team report</text></svg><p class="summary">Computed from repository data. No individual scores or AI classification.</p><p class="muted">${esc(sourceNote)}</p></div>`,
     ),
   )
 
-  slides.push(
-    slide(
-      'cfr',
-      `<strong>${esc(fmtPct(hardFloorCfr.ratePct))}<b>CFR</b></strong><h2>Hard-floor change failure rate</h2><p>${esc(hardFloorCfr.failedDeployCount)} failures / ${esc(deploys.count)} production deploys<br><span class="muted">${esc(hardFloorCfr.formula)}</span></p>`,
-    ),
-  )
+  if (hasDeploys && hardFloorCfr.ratePct != null) {
+    slides.push(
+      slide(
+        'cfr',
+        `<strong>${esc(fmtPct(hardFloorCfr.ratePct))}</strong><h2>Estimated change failure rate (CFR)</h2><p>${esc(hardFloorCfr.failedDeployCount)} signals / ${esc(deploys.count)} production deploys<br>${hasSentry ? 'Reverts + distinct releases with runtime errors' : 'Reverts only; no Sentry data'} · not confirmed failures</p>`,
+      ),
+    )
+  }
 
-  slides.push(
-    slide(
-      'deploys',
-      `<strong>${esc(deploys.count)}</strong><h2>Production deploys</h2><p>Method: <b>${esc(deploys.method)}</b><br>Workflow <code>${esc(deploys.workflowFile)}</code> · branch <code>${esc(deploys.branch)}</code></p>`,
-    ),
-  )
+  if (hasDeploys) {
+    slides.push(
+      slide(
+        'deploys',
+        `<strong>${esc(deploys.count)}</strong><h2>Production deploys</h2><p>Method: <b>${esc(deploys.method)}</b><br>Workflow <code>${esc(deploys.workflowFile)}</code> · branch <code>${esc(deploys.branch)}</code></p>`,
+      ),
+    )
+  }
 
   slides.push(
     slide(
       'reverts',
-      `<strong>${esc(prSummary.revertCount)}</strong><h2>Revert PRs</h2><p>${prSummary.reverts.length > 0 ? esc(prSummary.reverts.map((r) => `#${r.number}`).join(' · ')) : 'None in window'}</p>`,
+      `<strong>${esc(prSummary.revertCount)}</strong><h2>Revert PRs</h2><p>Merged PRs with titles starting with “Revert”</p>`,
     ),
   )
 
-  const sentryHeadline =
-    sentry.status === 'connected'
-      ? `${sentry.affectedReleases.length} releases · ${sentry.regressionIssueCount} regressions`
-      : sentry.status
-  slides.push(
-    slide(
-      'sentry',
-      `<strong>${esc(sentryHeadline)}</strong><h2>Sentry (optional)</h2><p>${esc(sentry.status === 'connected' ? `${sentry.totalFirstPartyIssues} filtered prod issues (${sentry.org}/${sentry.project})` : sentry.note ?? 'Connect with SENTRY_AUTH_TOKEN + org/project config')}</p>`,
-    ),
-  )
+  if (hasSentry) {
+    slides.push(
+      slide('sentry', `<strong>${esc(sentry.affectedReleases.length)}</strong><h2>Releases with new runtime errors</h2><p>${esc(sentry.regressionIssueCount)} qualifying issues in Sentry · ${esc(sentry.org)}/${esc(sentry.project)}</p>`),
+    )
+  }
 
   slides.push(
     slide(
       'rework-mature',
-      `<strong>${esc(fmtPct(rework.matureCohort?.reworkRatePct))}<b>rework</b></strong><h2>${esc(rework.windowDays ?? 14)}-day git rework</h2><p>Mature: ${esc(rework.matureCohort?.reworkedLines ?? 0)} / ${esc(rework.matureCohort?.addedLines ?? 0)} lines · All commits: ${esc(fmtPct(rework.allCommits?.reworkRatePct))} (${esc(rework.allCommits?.reworkedLines ?? 0)} / ${esc(rework.allCommits?.addedLines ?? 0)})</p>`,
+      `<strong>${esc(fmtPct(rework.matureCohort?.reworkRatePct))}</strong><h2>${esc(reworkDays)}-day Git rework</h2><p>${rework.error ? 'Git history unavailable' : `${esc(rework.matureCohort.reworkedLines)} / ${esc(rework.matureCohort.addedLines)} lines with a full observation window`}</p>`,
     ),
   )
 
   slides.push(
     slide(
       'pr-size',
-      `<strong>${esc(prSummary.medianCodeLoc ?? '—')}<b>LOC</b></strong><h2>Median code delta per PR</h2><p>p75 ${esc(prSummary.p75CodeLoc ?? 'n/a')} · p90 ${esc(prSummary.p90CodeLoc ?? 'n/a')} · ${esc(prSummary.totalMergedPrs)} merged PRs</p>`,
+      `<strong>${esc(prSummary.medianCodeLoc ?? '—')}<b>LOC</b></strong><h2>Median lines changed per PR</h2><p>90th percentile: ${esc(prSummary.p90CodeLoc ?? 'n/a')} lines · ${esc(prSummary.totalMergedPrs)} merged PRs</p>`,
     ),
   )
+
+  if (prSummary.medianReadyToApprovalMin != null) {
+    slides.push(slide('approval', `<strong>${esc(prSummary.medianReadyToApprovalMin)}<b>min</b></strong><h2>Median time to first human approval</h2><p>From ready for review, or PR creation when no ready event was recorded</p>`))
+  }
 
   slides.push(
     slide(
       'review-depth',
-      `<strong>${esc(prSummary.large500ZeroFeedbackPct)}%<b>silent</b></strong><h2>Large PR review depth</h2><p>${esc(prSummary.large500ZeroFeedbackCount)} / ${esc(prSummary.large500Count)} PRs ≥500 LOC with zero human feedback<br>${esc(prSummary.xl1000FastUnder5mCount)} / ${esc(prSummary.xl1000Count)} PRs ≥1k LOC approved &lt;${fastMin}m</p>`,
+      `<strong>${prSummary.large500Count ? esc(fmtPct(prSummary.large500ZeroFeedbackPct)) : 'n/a'}</strong><h2>Large PRs with no human feedback</h2><p>${esc(prSummary.large500ZeroFeedbackCount)} / ${esc(prSummary.large500Count)} PRs ≥500 LOC<br>${esc(prSummary.xl1000FastUnder5mCount)} / ${esc(prSummary.xl1000Count)} PRs ≥1k LOC approved in under ${fastMin} min</p>`,
     ),
   )
 
   slides.push(
     slide(
       'fix-ratio',
-      `<strong>${esc(prSummary.rawFixRatioPct)}%</strong><h2>Raw fix: PR ratio</h2><p>${esc(prSummary.fixCandidateCount)} / ${esc(prSummary.totalMergedPrs)} merged PRs (candidates for manual triage — not counted in hard-floor CFR)</p>`,
+      `<strong>${prSummary.totalMergedPrs ? esc(fmtPct(prSummary.rawFixRatioPct)) : 'n/a'}</strong><h2>PRs with fix or hotfix titles</h2><p>${esc(prSummary.fixCandidateCount)} / ${esc(prSummary.totalMergedPrs)} merged PRs · not counted in estimated CFR</p>`,
     ),
   )
 
-  const areas =
-    rework.topReworkedAreas?.length > 0
-      ? rework.topReworkedAreas.map((a) => `<li><code>${esc(a.area)}</code> — ${esc(a.reworkedLines)} lines</li>`).join('')
-      : '<li>No rework hotspots in window</li>'
-  slides.push(slide('areas', `<h2>Top rework areas</h2><ul class="areas">${areas}</ul>`))
+  if (rework.topReworkedAreas?.length) {
+    const areas = rework.topReworkedAreas.map((a) => `<li><code>${esc(a.area)}</code> — ${esc(a.reworkedLines)} lines</li>`).join('')
+    slides.push(slide('areas', `<h2>Top rework areas</h2><ul class="areas">${areas}</ul>`))
+  }
 
   slides.push(
     slide(
-      'close',
-      `<h1>Signals,<br>not scores</h1><p>Re-run from the target repo:<br><code>node scripts/collectSignals.mjs --days 90 --pdf report.pdf</code></p>`,
+      'formulas',
+      `<h2>How to read the numbers</h2><p><b>Rework</b> = lines removed or replaced within ${esc(reworkDays)} days / added lines old enough to observe for ${esc(reworkDays)} days.</p><p><b>Approval time</b> = first human approval − last ready-for-review event before it, or creation if none.</p><p><b>Feedback</b> includes non-author human comments, inline review comments, change requests and review summaries longer than 15 characters.</p>`,
     ),
   )
 
@@ -117,7 +127,8 @@ export const renderDeckHtml = (report) => {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${esc(title)}</title>
   <style>
-    * { box-sizing: border-box }
+    @page { size: 16in 9in; margin: 0 }
+    * { box-sizing: border-box; overflow-wrap: anywhere }
     body, h1, h2, p, ul { margin: 0 }
     body {
       --paper: #000;
@@ -133,6 +144,7 @@ export const renderDeckHtml = (report) => {
   .slide {
       min-height: 100vh;
       display: grid;
+      align-content: center;
       place-items: center;
       text-align: center;
       padding: 12vh 6vw;
@@ -161,13 +173,13 @@ export const renderDeckHtml = (report) => {
       fill: none;
     }
     .pipeline .accent { stroke: var(--accent) }
-    .pipeline .number { fill: currentColor; stroke: none; font: 600 22px sans-serif }
+    .pipeline .number { fill: currentColor; stroke: none; font: 600 20px sans-serif; text-anchor: middle }
     .pipeline .caption { fill: var(--muted); stroke: none; font: 14px sans-serif }
     .pipeline .summary { text-align: center; margin-top: 2vh }
     ul.areas { list-style: none; padding: 0; margin-top: 3vh; text-align: left; display: inline-block }
     ul.areas li { font-size: min(2vw, 2.4vh); margin: 1vh 0; opacity: 0.85 }
     @media print {
-      .slide { min-height: 100vh }
+      .slide { height: 9in; min-height: 0 }
     }
   </style>
 </head>

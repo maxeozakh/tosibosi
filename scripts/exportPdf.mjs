@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -154,8 +154,19 @@ const withPage = async (fn) => {
 
 const navigate = async (send, events, url) => {
   const loaded = events('Page.loadEventFired')
-  await send('Page.navigate', { url })
-  await Promise.race([loaded, sleep(30_000)])
+  const { errorText } = await send('Page.navigate', { url })
+  if (errorText) {
+    throw new Error(`Cannot open report: ${errorText}`)
+  }
+  let timer
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Timed out loading the report')), 30_000)
+    })
+    await Promise.race([loaded, timeout])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export const exportPdfFromHtmlFile = async (htmlPath, pdfPath) => {
@@ -184,7 +195,7 @@ export const exportPdfFromHtmlFile = async (htmlPath, pdfPath) => {
   return absPdf
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (existsSync(process.argv[1]) && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {
   const html = process.argv[2]
   const pdf = process.argv[3]
 

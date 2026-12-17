@@ -1,15 +1,15 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { loadConfig } from './config.mjs'
 import { exportPdfFromHtmlFile } from './exportPdf.mjs'
-import { collectGithubSignals, detectRepo } from './githubSignals.mjs'
+import { collectGithubSignals, resolveTarget } from './githubSignals.mjs'
 import { collectGitRework } from './gitRework.mjs'
 import { renderDeckHtml } from './renderDeck.mjs'
-import { fetchSentryReleaseRegressions, loadDotEnvFallback } from './sentrySignals.mjs'
+import { fetchSentryReleaseRegressions } from './sentrySignals.mjs'
 
-const DEFAULT_DAYS = 30
+const DEFAULT_DAYS = 90
 const MS_PER_DAY = 86_400_000
 
 const toPct = (num, den) => (den > 0 ? Number(((num / den) * 100).toFixed(1)) : 0)
@@ -52,10 +52,14 @@ export const parseArgs = (argv, now = new Date(), config = loadConfig()) => {
     }
   }
 
+  if (!Number.isInteger(args.days) || args.days < 1) {
+    throw new Error('--days must be a positive integer')
+  }
   const untilDate = args.until ? new Date(`${args.until}T23:59:59Z`) : now
   const sinceDate = args.since
     ? new Date(`${args.since}T00:00:00Z`)
-    : new Date(untilDate.getTime() - args.days * MS_PER_DAY)
+    : new Date(untilDate.getTime() - (args.days - 1) * MS_PER_DAY)
+  sinceDate.setUTCHours(0, 0, 0, 0)
 
   return {
     ...args,
@@ -79,7 +83,14 @@ export const computeHardFloorCfr = (revertCount, sentryAffectedReleaseCount, pro
 
 export const formatMarkdownReport = (report, config) => {
   const { window, deploys, prSummary, rework, sentry, hardFloorCfr } = report
-  const deployJobLabel = config?.github?.deployJobName ?? 'production deploy job'
+  const deployJobLabel = config?.github?.deployJobName ?? 'not configured'
+  const reworkRate = rework.matureCohort?.reworkRatePct
+  const reworkSummary = reworkRate == null
+    ? rework.error ?? 'n/a (no mature lines)'
+    : `${reworkRate}% mature (${rework.matureCohort.reworkedLines}/${rework.matureCohort.addedLines} lines)`
+  const cfrSummary = hardFloorCfr.ratePct === null
+    ? 'n/a'
+    : `${hardFloorCfr.ratePct}% (${hardFloorCfr.failedDeployCount}/${deploys.count}, ${sentry.status === 'connected' ? 'reverts + Sentry' : 'reverts only'})`
   const sentryLine =
     sentry.status === 'connected'
       ? `${sentry.affectedReleases.length} releases (${sentry.regressionIssueCount} new app-runtime issues; ${sentry.totalFirstPartyIssues} filtered prod issues)`
@@ -89,19 +100,19 @@ export const formatMarkdownReport = (report, config) => {
     `# Quality Signals (${window.sinceDateStr} → ${window.untilDateStr})`,
     `Repository: \`${report.repo}\` · Ref: \`${window.ref}\``,
     '',
-    '## Hard-Floor Stability (rule-based, no LLM)',
-    `- **Production deploys:** ${deploys.count} (${deploys.method})`,
+    '## Stability signals (rule-based, no LLM)',
+    `- **${deploys.verified === false && deploys.count !== null ? 'Workflow SHAs' : 'Production deploys'}:** ${deploys.count ?? 'n/a'} (${deploys.method})`,
     `- **Reverts:** ${prSummary.revertCount}`,
     `- **Sentry prod release regressions:** ${sentryLine}`,
-    `- **Hard-floor CFR:** ${hardFloorCfr.ratePct === null ? 'n/a' : `${hardFloorCfr.ratePct}%`} (${hardFloorCfr.failedDeployCount}/${deploys.count})`,
-    `- **Deploy verification:** workflow \`${deploys.workflowFile ?? config?.github?.workflowFile}\`, branch \`${deploys.branch ?? config?.github?.defaultBranch}\`, job \`${deployJobLabel}\``,
-    `- **${rework.windowDays ?? 14}-day git rework:** ${rework.matureCohort?.reworkRatePct ?? 'n/a'}% mature (${rework.matureCohort?.reworkedLines ?? 0}/${rework.matureCohort?.addedLines ?? 0} lines) · ${rework.allCommits?.reworkRatePct ?? 'n/a'}% all commits`,
+    `- **Estimated CFR:** ${cfrSummary}`,
+    ...(deploys.workflowFile ? [`- **Deploy verification:** workflow \`${deploys.workflowFile}\`, branch \`${deploys.branch}\`, job \`${deployJobLabel}\``] : []),
+    `- **${rework.windowDays ?? 14}-day git rework:** ${reworkSummary}`,
     '',
     '## PR Size & Review Depth (team aggregate)',
     `- **Merged PRs:** ${prSummary.totalMergedPrs} (median **${prSummary.medianCodeLoc ?? 'n/a'}** code LOC, p90 **${prSummary.p90CodeLoc ?? 'n/a'}**)`,
     `- **Median ready → first approval:** ${prSummary.medianReadyToApprovalMin ?? 'n/a'} min`,
     `- **1k+ LOC approved <5m:** ${prSummary.xl1000FastUnder5mCount} / ${prSummary.xl1000Count}`,
-    `- **500+ LOC approved with 0 human comments:** ${prSummary.large500ZeroFeedbackCount} / ${prSummary.large500Count} (${prSummary.large500ZeroFeedbackPct}%)`,
+    `- **500+ LOC merged with no human feedback:** ${prSummary.large500ZeroFeedbackCount} / ${prSummary.large500Count} (${prSummary.large500ZeroFeedbackPct}%)`,
     `- **Raw \`fix:\` PR ratio:** ${prSummary.fixCandidateCount} / ${prSummary.totalMergedPrs} (${prSummary.rawFixRatioPct}%)`,
   ]
 
@@ -142,11 +153,10 @@ export const formatMarkdownReport = (report, config) => {
 }
 
 export const collectSignals = async (argv = process.argv.slice(2), cwd = process.cwd()) => {
-  loadDotEnvFallback(cwd)
-
   const config = loadConfig(cwd)
   const options = parseArgs(argv, new Date(), config)
-  const repo = options.repo ?? detectRepo(cwd)
+  const { repo, branch, ref } = resolveTarget(cwd, options, config)
+  config.github.defaultBranch = branch
   const { prSummary, deploys } = collectGithubSignals({
     repo,
     sinceDateStr: options.sinceDateStr,
@@ -155,18 +165,20 @@ export const collectSignals = async (argv = process.argv.slice(2), cwd = process
     config,
   })
   const rework = collectGitRework({
-    ref: options.ref,
+    ref,
     sinceIso: options.sinceIso,
     untilIso: options.untilIso,
     cwd,
     config,
   })
-  const sentry = await fetchSentryReleaseRegressions({
-    deployedShas: deploys.deployedShas,
-    sinceIso: options.sinceIso,
-    untilIso: options.untilIso,
-    sentryConfig: config.sentry,
-  })
+  const sentry = deploys.verified
+    ? await fetchSentryReleaseRegressions({
+        deployedShas: deploys.deployedShas,
+        sinceIso: options.sinceIso,
+        untilIso: options.untilIso,
+        sentryConfig: config.sentry,
+      })
+    : { status: 'skipped', note: 'No verified deployment data', affectedReleases: [] }
 
   return {
     repo,
@@ -174,10 +186,11 @@ export const collectSignals = async (argv = process.argv.slice(2), cwd = process
       days: options.days,
       sinceDateStr: options.sinceDateStr,
       untilDateStr: options.untilDateStr,
-      ref: options.ref,
+      ref,
     },
     deploys: {
       count: deploys.count,
+      verified: deploys.verified,
       method: deploys.method,
       workflowFile: deploys.workflowFile,
       branch: deploys.branch,
@@ -185,7 +198,7 @@ export const collectSignals = async (argv = process.argv.slice(2), cwd = process
     hardFloorCfr: computeHardFloorCfr(
       prSummary.revertCount,
       sentry.affectedReleases.length,
-      deploys.count,
+      deploys.verified ? deploys.count : null,
     ),
     sentry,
     rework,
@@ -206,10 +219,12 @@ const writePdfReport = async (report, pdfPath, cwd) => {
   mkdirSync(outDir, { recursive: true })
   const htmlPath = path.join(outDir, 'report-deck.html')
   writeFileSync(htmlPath, renderDeckHtml(report), 'utf8')
-  await exportPdfFromHtmlFile(htmlPath, path.resolve(cwd, pdfPath))
+  const output = path.resolve(cwd, pdfPath)
+  mkdirSync(path.dirname(output), { recursive: true })
+  await exportPdfFromHtmlFile(htmlPath, output)
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (existsSync(process.argv[1]) && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) {
   const cwd = process.cwd()
   const config = loadConfig(cwd)
   const options = parseArgs(process.argv.slice(2), new Date(), config)

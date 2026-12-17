@@ -1,39 +1,43 @@
-# tosibosi — quality signals toolkit
+# Tosibosi
 
-Portable, deterministic engineering quality signals for a Git repository: production deploy counts, revert PRs, optional Sentry release regressions, 14-day first-parent git rework, and team-aggregate PR size / review-depth metrics.
+Ask your coding agent in the **repository you want to analyze**:
 
-CFR is **rule-based only** (hard floor): `(reverts + unique Sentry regression releases) / verified production deploys`. No LLM estimation is built in.
+> Install https://github.com/maxeozakh/tosibosi and generate a quality report for this repository covering the last 90 days.
 
-## Quick start
+You get a local PDF covering PR size, review speed, feedback, reverts, fix titles and 14-day code rework. Deployment and Sentry data are optional. Scripts calculate the metrics, not an LLM. No individual rankings.
 
-1. Install Node 18+ and clone this repo (or copy `scripts/` into your project).
-2. Install the Cursor skill (optional):
+## Install and run (for agents and humans)
 
-   ```bash
-   mkdir -p ~/.cursor/skills/quality-signals
-   cp -R skill/* ~/.cursor/skills/quality-signals/
-   ```
+The repository root is **one complete Agent Skill**. Keep the original project as the working directory. Use your client's installer for the repository root, or clone the whole repo into **one** personal skill directory:
 
-3. In the **target repository** you want to measure, copy and edit config:
+```bash
+# Choose the line for your client:
+gh repo clone maxeozakh/tosibosi "$HOME/.cursor/skills/tosibosi" -- --depth 1
+gh repo clone maxeozakh/tosibosi "$HOME/.claude/skills/tosibosi" -- --depth 1
+gh repo clone maxeozakh/tosibosi "$HOME/.agents/skills/tosibosi" -- --depth 1  # Codex
+```
 
-   ```bash
-   cp /path/to/tosibosi/quality-signals.config.example.json quality-signals.config.json
-   ```
+If already installed, reuse it. Do not copy `SKILL.md` alone. Other clients can use any directory containing the full checkout. **Read [SKILL.md](SKILL.md) from the installed directory now and follow it** to finish the request, even if automatic discovery requires restarting your client.
 
-4. Authenticate GitHub CLI (`gh auth login`) and ensure `git` / `gh` work in that repo.
-5. Run from the target repo (adjust path to these scripts):
+Requires Node 18+, Git, `gh` signed in with access to the target GitHub repository, and Chrome, Chromium, Edge or Brave for PDF export. No package installation, project edits or configuration file needed for the base report.
 
-   ```bash
-   git fetch origin main
-   node /path/to/tosibosi/scripts/collectSignals.mjs --days 90 --json
-   node /path/to/tosibosi/scripts/collectSignals.mjs --days 90 --pdf report.pdf
-   ```
+To run manually, from the target checkout:
 
-Optional Sentry: set `SENTRY_AUTH_TOKEN`, plus `sentry.org` / `sentry.project` in config or `SENTRY_ORG` / `SENTRY_PROJECT` in the environment.
+```bash
+SKILL_DIR="$HOME/.cursor/skills/tosibosi"  # adjust for your install
+git fetch origin
+node "$SKILL_DIR/scripts/collectSignals.mjs" --days 90 --pdf .quality-signals/report-90d.pdf
+```
 
-## Configuration
+The CLI detects the GitHub repository and its default branch. The PDF and `report-deck.html` are local artifacts in `.quality-signals/`. Keep them out of commits. Set `CHROME_PATH` if your browser isn't detected.
 
-See `quality-signals.config.example.json`. Important fields:
+## Optional sources and settings
+
+The agent looks for an unambiguous production deployment job. For manual runs, set `QS_WORKFLOW_FILE` and `QS_DEPLOY_JOB_NAME` to the workflow filename and exact job display name. For Sentry, export `SENTRY_AUTH_TOKEN`, `SENTRY_ORG` and `SENTRY_PROJECT` for the intended project. No `.env` files are loaded.
+
+Estimated change failure rate (CFR) = (revert PRs + distinct deployed releases with qualifying Sentry errors) / distinct verified production deployment SHAs. This proxy can double-count a release. Without Sentry, only reverts contribute. Without verified deployments, CFR is unavailable.
+
+To persist overrides, use any subset of [these settings](quality-signals.config.example.json) in `quality-signals.config.json` in the target checkout. Environment variables take precedence.
 
 | Area | Keys | Env overrides |
 | --- | --- | --- |
@@ -46,7 +50,7 @@ See `quality-signals.config.example.json`. Important fields:
 ## CLI
 
 ```text
-node scripts/collectSignals.mjs [--days N] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
+node "$SKILL_DIR/scripts/collectSignals.mjs" [--days N] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
   [--ref origin/main] [--repo owner/name] [--json] [--pdf FILE]
 ```
 
@@ -64,7 +68,7 @@ Vitest uses synthetic fixtures only (no live GitHub or Sentry calls).
 ## Guardrails
 
 - Metrics are **team / repo aggregates** only — never per-author or per-reviewer rankings.
-- Deploy SHA verification runs only when `verifyDeployJob` is true and the workflow run count is within `deployJobVerifyRunLimit`; otherwise deploy count falls back to successful workflow runs on the configured branch.
+- Only successful push runs with a successful matching production job count as verified. Above `deployJobVerifyRunLimit` (default 40 successful runs), verification is skipped. Raise the limit to allow additional GitHub requests. With `verifyDeployJob: false`, workflow-only counts are not used for CFR.
 
 ## License
 

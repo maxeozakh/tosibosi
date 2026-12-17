@@ -38,7 +38,7 @@ export const percentile = (sortedNumbers, ratio) => {
     return null
   }
 
-  const idx = Math.min(sortedNumbers.length - 1, Math.floor(sortedNumbers.length * ratio))
+  const idx = Math.max(0, Math.ceil(sortedNumbers.length * ratio) - 1)
 
   return sortedNumbers[idx]
 }
@@ -130,8 +130,12 @@ export const summarizePullRequests = (pullRequests, filesByPrNumber = new Map(),
 
     if (prFiles) {
       const codeFiles = prFiles.filter((file) => !isExcludedPath(file.path))
-      codeAdd = codeFiles.reduce((sum, file) => sum + (file.additions ?? 0), 0)
-      codeDel = codeFiles.reduce((sum, file) => sum + (file.deletions ?? 0), 0)
+      for (const file of prFiles) {
+        if (isExcludedPath(file.path)) {
+          codeAdd -= file.additions ?? 0
+          codeDel -= file.deletions ?? 0
+        }
+      }
       areas = [...new Set(codeFiles.map((file) => toPrArea(file.path, areaSegmentDepth)))].slice(0, MAX_PR_AREAS)
     }
 
@@ -184,7 +188,6 @@ export const summarizePullRequests = (pullRequests, filesByPrNumber = new Map(),
   return {
     totalMergedPrs: total,
     medianCodeLoc: percentile(sortedLocs, 0.5),
-    p75CodeLoc: percentile(sortedLocs, 0.75),
     p90CodeLoc: percentile(sortedLocs, 0.9),
     medianReadyToApprovalMin:
       sortedApprovalSec.length > 0 ? Math.round(percentile(sortedApprovalSec, 0.5) / 60) : null,
@@ -218,7 +221,15 @@ const runGh = (ghArgs, cwd) => {
   }
 }
 
-export const detectRepo = (cwd) => runGh(['repo', 'view', '--json', 'nameWithOwner'], cwd).nameWithOwner
+export const resolveTarget = (cwd, options, config) => {
+  const repoArgs = options.repo ? [options.repo] : []
+  const metadata = runGh(['repo', 'view', ...repoArgs, '--json', 'nameWithOwner,defaultBranchRef'], cwd)
+  const branch = config.github.defaultBranch ?? metadata.defaultBranchRef?.name
+  if (!branch) {
+    throw new Error('No default branch found. Set QS_GITHUB_BRANCH to the branch to analyze.')
+  }
+  return { repo: metadata.nameWithOwner, branch, ref: options.ref ?? `origin/${branch}` }
+}
 
 export const fetchMergedPrs = (repo, sinceDateStr, untilDateStr, cwd) => {
   const query = `query($q:String!,$cursor:String){search(query:$q,type:ISSUE,first:50,after:$cursor){pageInfo{hasNextPage endCursor}nodes{... on PullRequest{number title url bodyText createdAt mergedAt additions deletions author{login __typename} mergeCommit{oid} labels(first:10){nodes{name}} reviews(first:40){nodes{state submittedAt bodyText author{login __typename} comments{totalCount}}} comments(first:40){nodes{author{login __typename}}} timelineItems(first:20,itemTypes:[READY_FOR_REVIEW_EVENT]){nodes{__typename ... on ReadyForReviewEvent{createdAt}}}}}}}`
@@ -274,7 +285,7 @@ export const fetchFilesForSelectedPrs = (repo, prNumbers, cwd) => {
   return filesMap
 }
 
-export const fetchProdDeploys = (repo, sinceDateStr, untilDateStr, cwd, githubConfig = DEFAULT_CONFIG.github) => {
+const collectDeployShas = (repo, sinceDateStr, untilDateStr, cwd, githubConfig) => {
   const {
     defaultBranch,
     workflowFile,
@@ -305,33 +316,48 @@ export const fetchProdDeploys = (repo, sinceDateStr, untilDateStr, cwd, githubCo
 
   const successfulRuns = runs.filter((run) => run.conclusion === 'success')
 
-  if (verifyDeployJob && successfulRuns.length <= deployJobVerifyRunLimit) {
-    const deployedShas = []
+  if (verifyDeployJob) {
+    if (successfulRuns.length > deployJobVerifyRunLimit) {
+      return { method: `job verification limit exceeded (${deployJobVerifyRunLimit} runs)` }
+    }
+    const deployedShas = new Set()
+    let foundJob = false
 
     for (const run of successfulRuns) {
-      const jobs = runGh(['api', `repos/${repo}/actions/runs/${run.id}/jobs`], cwd).jobs ?? []
+      const jobs = runGh(['api', `repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`], cwd).jobs ?? []
       const deployJob = jobs.find((job) => job.name === deployJobName)
-
+      foundJob ||= Boolean(deployJob)
       if (deployJob?.conclusion === 'success') {
-        deployedShas.push(run.head_sha)
+        deployedShas.add(run.head_sha)
       }
     }
 
-    return {
-      count: deployedShas.length,
-      method: `verified-job:${deployJobName}`,
-      deployedShas,
-      workflowFile,
-      branch: defaultBranch,
+    if (successfulRuns.length && !foundJob) {
+      return { method: `deploy job not found: ${deployJobName}` }
     }
+    return { method: `verified-job:${deployJobName}`, deployedShas: [...deployedShas] }
   }
 
   return {
-    count: successfulRuns.length,
-    method: `successful-${defaultBranch}-workflow-runs`,
-    deployedShas: successfulRuns.map((run) => run.head_sha),
-    workflowFile,
-    branch: defaultBranch,
+    method: 'workflow only (job not verified)',
+    deployedShas: [...new Set(successfulRuns.map((run) => run.head_sha))],
+  }
+}
+
+export const fetchProdDeploys = (repo, sinceDateStr, untilDateStr, cwd, github = DEFAULT_CONFIG.github) => {
+  const { workflowFile, defaultBranch: branch, deployJobName, verifyDeployJob } = github
+  const unavailable = { workflowFile, branch, count: null, deployedShas: [], verified: false }
+  if (!workflowFile || (verifyDeployJob && !deployJobName)) {
+    return { ...unavailable, method: 'production workflow or job not configured' }
+  }
+  try {
+    const result = collectDeployShas(repo, sinceDateStr, untilDateStr, cwd, github)
+    if (!result.deployedShas) {
+      return { ...unavailable, method: result.method }
+    }
+    return { ...result, workflowFile, branch, count: result.deployedShas.length, verified: verifyDeployJob }
+  } catch {
+    return { ...unavailable, method: 'Actions lookup failed; check workflow and permissions' }
   }
 }
 

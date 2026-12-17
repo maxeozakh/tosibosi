@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
-
 import { DEFAULT_CONFIG } from './config.mjs'
 
 const SENTRY_DETAIL_CONCURRENCY = 6
@@ -24,46 +21,6 @@ const SENTRY_BUCKET_RULES = [
     /(?:RequestFailure|AxiosError|Unauthorized).*?(?:\b4\d{2}\b|status code 4\d{2})/i,
   ],
 ]
-
-export const parseEnvFile = (raw) => {
-  const values = {}
-
-  for (const line of raw.split('\n')) {
-    const trimmed = line.trim()
-    const eqIdx = trimmed.indexOf('=')
-
-    if (!trimmed || trimmed.startsWith('#') || eqIdx === -1) {
-      continue
-    }
-
-    const key = trimmed.slice(0, eqIdx).trim()
-    let val = trimmed.slice(eqIdx + 1).trim()
-
-    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-      val = val.slice(1, -1)
-    }
-
-    if (key) {
-      values[key] = val
-    }
-  }
-
-  return values
-}
-
-export const loadDotEnvFallback = (cwd) => {
-  try {
-    const raw = readFileSync(path.join(cwd, '.env'), 'utf8')
-
-    for (const [key, value] of Object.entries(parseEnvFile(raw))) {
-      if (process.env[key] === undefined && value !== '') {
-        process.env[key] = value
-      }
-    }
-  } catch {
-    return
-  }
-}
 
 export const classifySentryIssueTitle = (title) => {
   const text = title ?? ''
@@ -118,7 +75,7 @@ export const fetchSentryReleaseRegressions = async ({
 
   if (!token) {
     return emptySentryResult('not_configured', {
-      note: 'Set SENTRY_AUTH_TOKEN in .env or the environment to enable Sentry signals.',
+      note: 'Set SENTRY_AUTH_TOKEN in the environment to enable Sentry signals.',
     })
   }
 

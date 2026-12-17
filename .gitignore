@@ -2,5 +2,6 @@ node_modules/
 coverage/
 .DS_Store
 *.pdf
+.quality-signals/
 quality-signals.config.json
 .env

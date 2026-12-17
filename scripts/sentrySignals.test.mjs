@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   classifySentryIssueTitle,
   fetchSentryReleaseRegressions,
-  parseEnvFile,
   parseNextSentryLink,
 } from './sentrySignals.mjs'
 
@@ -94,12 +93,6 @@ describe('fetchSentryReleaseRegressions', () => {
         affectedReleases: ['sha_deployed_1'],
       }),
     )
-  })
-})
-
-describe('parseEnvFile', () => {
-  it('parses simple env files', () => {
-    expect(parseEnvFile('TOKEN=abc\n# comment\nX="y"')).toEqual({ TOKEN: 'abc', X: 'y' })
   })
 })
 

@@ -25,7 +25,6 @@ const buildReport = (overrides = {}) => ({
   prSummary: {
     totalMergedPrs: 10,
     medianCodeLoc: 180,
-    p75CodeLoc: 400,
     p90CodeLoc: 720,
     medianReadyToApprovalMin: 25,
     xl1000Count: 1,
@@ -53,6 +52,12 @@ const buildReport = (overrides = {}) => ({
 })
 
 describe('parseArgs', () => {
+  it('defaults to 90 inclusive UTC calendar dates, including today', () => {
+    const parsed = parseArgs([], new Date('2026-12-17T12:00:00Z'))
+    expect(parsed.sinceIso).toBe('2026-09-19T00:00:00.000Z')
+    expect(parsed.untilDateStr).toBe('2026-12-17')
+  })
+
   it('parses pdf output path', () => {
     const parsed = parseArgs(['--days', '90', '--pdf', 'report.pdf'], new Date('2026-12-14T12:00:00Z'))
 
@@ -76,19 +81,28 @@ describe('formatMarkdownReport', () => {
   it('includes rule-based CFR section', () => {
     const markdown = formatMarkdownReport(buildReport(), { github: { deployJobName: 'Deploy', workflowFile: 'deploy.yml', defaultBranch: 'main' } })
 
-    expect(markdown).toContain('Hard-Floor Stability (rule-based, no LLM)')
+    expect(markdown).toContain('Stability signals (rule-based, no LLM)')
+    expect(markdown).toContain('5% (1/20, reverts only)')
     expect(markdown).toContain('[PROJ-1290]')
   })
 })
 
 describe('renderDeckHtml', () => {
-  it('renders twelve slides for a typical report', () => {
+  it('labels the proxy when only reverts are available', () => {
     const html = renderDeckHtml(buildReport())
-    const slideCount = buildSlides(buildReport()).split('class="slide"').length - 1
-
-    expect(slideCount).toBe(12)
     expect(html).toContain('Data sources')
-    expect(html).not.toContain('manychat')
+    expect(html).toContain('Reverts only; no Sentry data')
+    expect(html).not.toContain('data-slide="sentry"')
+    expect(html).toContain('data-slide="formulas"')
+  })
+
+  it('keeps the base report when deployment data is unavailable', () => {
+    const slides = buildSlides(buildReport({ deploys: { count: null, method: 'no workflow' } }))
+    expect(slides).toContain('Deployments and CFR unavailable: no workflow')
+    expect(slides).not.toContain('data-slide="deploys"')
+    expect(slides).not.toContain('data-slide="cfr"')
+    expect(slides).toContain('data-slide="review-depth"')
+    expect(slides).toContain('data-slide="rework-mature"')
   })
 })
 
